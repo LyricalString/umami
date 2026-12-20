@@ -1,4 +1,4 @@
-ARG NODE_IMAGE_VERSION="22.23.5-alpine"
+ARG NODE_IMAGE_VERSION="22.24.0-alpine"
 ARG PNPM_VERSION="12.3.4"
 # Keep in sync with the prisma/@prisma/* versions in package.json
 ARG PRISMA_VERSION="7.10.0"
@@ -75,7 +75,7 @@ RUN printf "allowBuilds:\n  '@prisma/engines': true\n  prisma: false\nverifyDeps
     && rm /tmp/pnpm-workspace.yaml
 
 # Script dependencies
-RUN pnpm add npm-run-all dotenv chalk semver \
+RUN pnpm add npm-run-all@4.1.5 dotenv@18.0.10 chalk@6.0.1 semver@7.8.6 \
     prisma@${PRISMA_VERSION} \
     @prisma/client@${PRISMA_VERSION} \
     @prisma/adapter-pg@${PRISMA_VERSION}

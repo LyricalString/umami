@@ -1,0 +1,33 @@
+name: Security
+
+# Fails (and GitHub emails) when a dependency has a known high/critical
+# vulnerability, or when upstream has published a release this fork lacks.
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.3.4
+      - run: pnpm audit --prod --audit-level high
+      - name: Upstream release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api repos/umami-software/umami/releases/latest --jq .tag_name)
+          ours=v$(jq -r .version package.json)
+          echo "fork: $ours, upstream: $latest"
+          [ "$latest" = "$ours" ]
