@@ -44,10 +44,24 @@ const isDirectMmdb = url.endsWith('.mmdb');
 
 // Download handler for compressed tar.gz files
 const downloadCompressed = url =>
-  new Promise(resolve => {
-    https.get(url, res => {
-      resolve(res.pipe(zlib.createGunzip({})).pipe(list()));
-    });
+  new Promise((resolve, reject) => {
+    https
+      .get(url, res => {
+        pipeline(res, zlib.createGunzip(), input =>
+          list({
+            input,
+            onEntry: async entry => {
+              if (entry.path.endsWith('.mmdb')) {
+                const filename = path.join(dest, path.basename(entry.path));
+                await pipeline(entry.body, fs.createWriteStream(filename));
+
+                console.log('Saved geo database:', filename);
+              }
+            },
+          }),
+        ).then(resolve, reject);
+      })
+      .on('error', reject);
   });
 
 // Download handler for direct .mmdb files
@@ -86,31 +100,10 @@ if (isDirectMmdb) {
     process.exit(1);
   });
 } else {
-  downloadCompressed(url)
-    .then(
-      res =>
-        new Promise((resolve, reject) => {
-          res.on('entry', entry => {
-            if (entry.path.endsWith('.mmdb')) {
-              const filename = path.join(dest, path.basename(entry.path));
-              entry.pipe(fs.createWriteStream(filename));
-
-              console.log('Saved geo database:', filename);
-            }
-          });
-
-          res.on('error', e => {
-            reject(e);
-          });
-          res.on('finish', () => {
-            resolve();
-          });
-        }),
-    )
-    .catch(e => {
-      console.error('Failed to download geo database:', e);
-      process.exit(1);
-    });
+  downloadCompressed(url).catch(e => {
+    console.error('Failed to download geo database:', e);
+    process.exit(1);
+  });
 }
 
 // ASN database, loaded at runtime only when IGNORE_ASN is set. It's optional, so a
@@ -154,15 +147,12 @@ const downloadAsn = async url => {
 
   try {
     const res = await requestAsn(url);
-    const writes = [];
 
-    await pipeline(
-      res,
-      zlib.createGunzip(),
+    await pipeline(res, zlib.createGunzip(), input =>
       list({
-        onentry: entry => {
+        input,
+        onEntry: async entry => {
           if (!entry.path.endsWith('.mmdb')) {
-            entry.resume();
             return;
           }
 
@@ -170,15 +160,10 @@ const downloadAsn = async url => {
           const tmp = `${filename}.tmp`;
           files.push({ filename, tmp });
 
-          const write = pipeline(entry, fs.createWriteStream(tmp));
-          // Handled by Promise.all below; this only stops an early failure being unhandled.
-          write.catch(() => {});
-          writes.push(write);
+          await pipeline(entry.body, fs.createWriteStream(tmp));
         },
       }),
     );
-
-    await Promise.all(writes);
 
     for (const { filename, tmp } of files) {
       fs.renameSync(tmp, filename);
