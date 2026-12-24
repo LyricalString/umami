@@ -2,6 +2,7 @@ name: Security
 
 # Fails (and GitHub emails) when a dependency has a known high/critical
 # vulnerability, or when upstream has published a release this fork lacks.
+# For vulnerabilities it also opens a PR with the patched versions, to be merged by hand.
 
 on:
   schedule:
@@ -31,3 +32,93 @@ jobs:
           ours=v$(jq -r .version package.json)
           echo "fork: $ours, upstream: $latest"
           [ "$latest" = "$ours" ]
+
+  # Runs third-party code (tests, builds), so it has no write access.
+  fix:
+    needs: audit
+    if: failure()
+    runs-on: ubuntu-latest
+    outputs:
+      patch: ${{ steps.patch.outputs.patch }}
+      changes: ${{ steps.patch.outputs.changes }}
+    env:
+      APP_SECRET: test-app-secret-not-for-production
+      DATABASE_URL: postgresql://user:pass@localhost:5432/dummy
+      SKIP_DB_CHECK: 1
+      # 3 days, in minutes. A younger patch fails the install and is retried on the next run.
+      pnpm_config_minimum_release_age: 4320
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.3.4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Raise vulnerable packages
+        id: patch
+        run: |
+          pnpm audit --prod --audit-level high --json > "$RUNNER_TEMP/audit.json" || true
+          node scripts/fix-audit.js < "$RUNNER_TEMP/audit.json" > "$RUNNER_TEMP/changes.md"
+          if git diff --quiet; then
+            echo "Nothing to fix automatically."
+            exit 0
+          fi
+          pnpm install --no-frozen-lockfile
+          pnpm audit --prod --audit-level high
+          {
+            echo "patch=$(git diff --binary -- pnpm-workspace.yaml pnpm-lock.yaml | gzip | base64 -w0)"
+            echo "changes<<EOF_CHANGES"
+            cat "$RUNNER_TEMP/changes.md"
+            echo "EOF_CHANGES"
+          } >> "$GITHUB_OUTPUT"
+      - name: Test
+        if: steps.patch.outputs.patch != ''
+        run: |
+          pnpm build:db
+          pnpm openapi:generate
+          pnpm build:packages
+          pnpm exec vitest run
+
+  open-pr:
+    needs: fix
+    if: ${{ !cancelled() && needs.fix.result == 'success' && needs.fix.outputs.patch != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PATCH: ${{ needs.fix.outputs.patch }}
+      CHANGES: ${{ needs.fix.outputs.changes }}
+      BRANCH: security/auto-fix
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Push the fix and open a PR
+        run: |
+          echo "$PATCH" | base64 -d | gunzip | git apply --index
+          if git fetch --depth 1 origin "$BRANCH" && git diff --cached --quiet FETCH_HEAD; then
+            echo "$BRANCH already has this fix."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Raise vulnerable dependencies to patched versions"
+            git push --force origin "HEAD:refs/heads/$BRANCH"
+          fi
+          {
+            echo "The scheduled audit found high or critical vulnerabilities. This raises:"
+            echo
+            echo "$CHANGES"
+            echo
+            echo "The audit and unit tests passed with these versions before this PR was opened."
+            echo "GitHub doesn't run the Image workflow on PRs opened by Actions: close and reopen this PR to run it, including the Docker build."
+          } > "$RUNNER_TEMP/body.md"
+          number=$(gh pr list --head "$BRANCH" --base "$GITHUB_REF_NAME" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -F body=@"$RUNNER_TEMP/body.md" --silent
+          else
+            gh pr create --head "$BRANCH" --base "$GITHUB_REF_NAME" \
+              --title "Raise vulnerable dependencies to patched versions" --body-file "$RUNNER_TEMP/body.md"
+          fi
