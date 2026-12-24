@@ -17,6 +17,7 @@ minimumReleaseAgeExclude:
 
 # Security floors for transitive dependencies whose parents still allow affected versions.
 overrides:
+  'domutils@>=1.3.0 <4.1.0': 4.1.0
   '@babel/core@<7.29.6': 7.29.6
   'brace-expansion@<1.1.21': 1.1.21
   'brace-expansion@>=2.0.0 <2.1.7': 2.1.7
